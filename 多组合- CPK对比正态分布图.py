@@ -26,6 +26,59 @@ def c4_factor(n: int) -> float:
     return math.exp(log_c4)
 
 
+def calc_single_col_capability(
+    series: np.ndarray,
+    usl: float | None,
+    lsl: float | None,
+) -> tuple[float, float, float]:
+    """
+    计算单列数据的 CP、CPK、PPK：
+    - 组内标准差 sigma_within：采用连续样本移动极差 MR / 1.128379
+    - 整体标准差 sigma_overall：样本标准差 ddof=1
+    """
+    if len(series) < 2:
+        return np.nan, np.nan, np.nan
+
+    mean_val = float(np.mean(series))
+    sigma_overall = float(np.std(series, ddof=1))
+
+    diffs = np.abs(np.diff(series))
+    sigma_within = float(np.mean(diffs) / 1.128379167) if len(diffs) > 0 else sigma_overall
+
+    cp = np.nan
+    if (
+        sigma_within > 0
+        and usl is not None
+        and lsl is not None
+        and usl > lsl
+    ):
+        cp = (usl - lsl) / (6.0 * sigma_within)
+
+    cpk_candidates = []
+    if sigma_within > 0:
+        if lsl is not None:
+            cpk_candidates.append((mean_val - lsl) / (3.0 * sigma_within))
+        if usl is not None:
+            cpk_candidates.append((usl - mean_val) / (3.0 * sigma_within))
+    cpk = min(cpk_candidates) if cpk_candidates else np.nan
+
+    ppk_candidates = []
+    if sigma_overall > 0:
+        if lsl is not None:
+            ppk_candidates.append((mean_val - lsl) / (3.0 * sigma_overall))
+        if usl is not None:
+            ppk_candidates.append((usl - mean_val) / (3.0 * sigma_overall))
+    ppk = min(ppk_candidates) if ppk_candidates else np.nan
+
+    return cp, cpk, ppk
+
+
+def fmt_num(val: float | None, digits: int = 4) -> str:
+    if val is None or (isinstance(val, float) and (np.isnan(val) or np.isinf(val))):
+        return "-"
+    return f"{val:.{digits}f}"
+
+
 def filter_rows_by_col_6sigma(
     df: pd.DataFrame,
     cols: list[str],
@@ -119,11 +172,9 @@ else:
     selected_sheet = st.sidebar.selectbox("选择工作表 (Sheet)", xls.sheet_names)
     raw_df = pd.read_excel(uploaded_file, sheet_name=selected_sheet)
 
-# 尝试将可转为数值的列转换为数值类型
 for c in raw_df.columns:
     if raw_df[c].dtype == object:
         converted = pd.to_numeric(raw_df[c], errors="coerce")
-        # 若非空比例较高则视为数值列
         if converted.notna().sum() > 0 and converted.notna().sum() >= raw_df[c].notna().sum() * 0.5:
             raw_df[c] = converted
 
@@ -261,7 +312,7 @@ with st.expander(f"查看已剔除的 {len(removed_df)} 行异常数据"):
         st.dataframe(removed_df, use_container_width=True)
 
 # ==============================================================================
-# 一、 多组合正态分布图（多列对比）
+# 一、 多组合正态分布图（多列对比 + 各列统计与各列 CP/CPK/PPK）
 # ==============================================================================
 st.markdown("---")
 st.subheader("一、 多列组合正态分布图")
@@ -276,6 +327,7 @@ col_colors = [
 
 fig_multi = go.Figure()
 stats_rows = []
+cap_rows = []
 
 for idx, col in enumerate(selected_cols):
     s = clean_df[col].dropna().to_numpy(dtype=float)
@@ -284,12 +336,22 @@ for idx, col in enumerate(selected_cols):
     c_mean = float(np.mean(s))
     c_std = float(np.std(s, ddof=1))
     c_n = int(len(s))
+    c_cp, c_cpk, c_ppk = calc_single_col_capability(s, usl_val, lsl_val)
+
     stats_rows.append(
         {
             "变量": col,
             "均值": f"{c_mean:.4f}",
             "标准差": f"{c_std:.5f}",
             "N": c_n,
+        }
+    )
+    cap_rows.append(
+        {
+            "变量": col,
+            "CP": fmt_num(c_cp, 3),
+            "CPK": fmt_num(c_cpk, 3),
+            "PPK": fmt_num(c_ppk, 3),
         }
     )
 
@@ -315,7 +377,6 @@ for idx, col in enumerate(selected_cols):
         x_curve_min = float(edges[0]) if multi_x_min is None else float(multi_x_min)
         x_curve_max = float(edges[-1]) if multi_x_max is None else float(multi_x_max)
         x_grid = np.linspace(x_curve_min, x_curve_max, 400)
-        # 频数尺度下的正态曲线：pdf * N * bin_width
         y_curve = norm.pdf(x_grid, loc=c_mean, scale=c_std) * c_n * bw
         fig_multi.add_trace(
             go.Scatter(
@@ -327,7 +388,6 @@ for idx, col in enumerate(selected_cols):
             )
         )
 
-# 叠加填写的 Mean、上限、下限参考线
 fig_multi.add_vline(
     x=target_mean,
     line_dash="dashdot",
@@ -360,19 +420,24 @@ fig_multi.update_layout(
     xaxis_title="数据",
     yaxis_title="频数",
     barmode="overlay",
-    height=500,
+    height=540,
     template="plotly_white",
-    legend=dict(orientation="v", yanchor="top", y=0.99, xanchor="left", x=1.02),
+    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5),
 )
 fig_multi = apply_axes_limits(fig_multi, multi_x_min, multi_x_max, multi_y_min, multi_y_max)
 
-chart_col, stat_col = st.columns([3.3, 1.0])
+chart_col, right_panel_col = st.columns([3.1, 1.2])
 with chart_col:
     st.plotly_chart(fig_multi, use_container_width=True)
-with stat_col:
+
+with right_panel_col:
     st.markdown("**各列统计汇总**")
     if stats_rows:
         st.dataframe(pd.DataFrame(stats_rows), hide_index=True, use_container_width=True)
+
+    st.markdown("**各列过程能力 (CP / CPK / PPK)**")
+    if cap_rows:
+        st.dataframe(pd.DataFrame(cap_rows), hide_index=True, use_container_width=True)
 
 # ==============================================================================
 # 二、 整体分布图（体现 CP, CPK, PPK, Mean, Sigma, 上、下限）
@@ -383,7 +448,6 @@ st.subheader("二、 整体分布图与过程能力（CP / CPK / PPK）")
 overall_mean = float(np.mean(all_clean_vals))
 sigma_overall = float(np.std(all_clean_vals, ddof=1)) if len(all_clean_vals) > 1 else np.nan
 
-# 组内标准差估计（按各选定列组内标准差合并池化，退化为移动极差）
 within_variances = []
 within_dfs = []
 for col in selected_cols:
@@ -397,9 +461,8 @@ if within_variances and sum(within_dfs) > 0:
     sigma_within = math.sqrt(pooled_var)
 else:
     diffs = np.abs(np.diff(all_clean_vals))
-    sigma_within = float(np.mean(diffs) / 1.128) if len(diffs) > 0 else sigma_overall
+    sigma_within = float(np.mean(diffs) / 1.128379167) if len(diffs) > 0 else sigma_overall
 
-# 计算 CP, CPK, PPK（使用用户填写的 USL / LSL，若未启用则对应项显示 "-"）
 cp_val = np.nan
 cpk_val = np.nan
 ppk_val = np.nan
@@ -419,12 +482,6 @@ overall_caps = [x for x in [ppl_overall, ppu_overall] if not np.isnan(x)]
 if overall_caps:
     ppk_val = min(overall_caps)
 
-def fmt_num(val: float | None, digits: int = 4) -> str:
-    if val is None or (isinstance(val, float) and (np.isnan(val) or np.isinf(val))):
-        return "-"
-    return f"{val:.{digits}f}"
-
-# 顶部指标卡片清晰体现 CP, CPK, PPK, Mean, Sigma, 上限, 下限
 m_row1 = st.columns(4)
 m_row1[0].metric("CP（潜在能力）", fmt_num(cp_val, 3))
 m_row1[1].metric("CPK（组内过程能力）", fmt_num(cpk_val, 3))
@@ -437,7 +494,6 @@ m_row2[1].metric("设定目标 Mean", fmt_num(target_mean, 4))
 m_row2[2].metric("规格上限 (USL)", fmt_num(usl_val, 4) if usl_val is not None else "未启用")
 m_row2[3].metric("规格下限 (LSL)", fmt_num(lsl_val, 4) if lsl_val is not None else "未启用")
 
-# 绘制整体正态分布图
 fig_overall = go.Figure()
 o_edges = build_histogram_edges(all_clean_vals, overall_bin_width, overall_x_min, overall_x_max)
 o_counts, _ = np.histogram(all_clean_vals, bins=o_edges)
@@ -532,7 +588,6 @@ fig_overall = apply_axes_limits(
 )
 st.plotly_chart(fig_overall, use_container_width=True)
 
-# 导出清洗后数据
 st.markdown("---")
 csv_export = clean_df.to_csv(index=False).encode("utf-8-sig")
 st.download_button(
