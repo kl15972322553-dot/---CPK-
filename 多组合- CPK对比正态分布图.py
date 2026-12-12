@@ -211,7 +211,7 @@ if len(clean_df) == 0:
     st.stop()
 
 # ---------------- 侧边栏：3. Mean、上限、下限输入 ----------------
-st.sidebar.header("3. 参数填写（Mean / 上下限）")
+st.sidebar.header("3. 参数填写（规格 Mean / 上下限）")
 all_clean_vals = clean_df[selected_cols].to_numpy(dtype=float).ravel()
 all_clean_vals = all_clean_vals[~np.isnan(all_clean_vals)]
 
@@ -221,7 +221,7 @@ default_usl = round(default_mean + 3 * default_std, 4)
 default_lsl = round(default_mean - 3 * default_std, 4)
 
 target_mean = st.sidebar.number_input(
-    "填写 Mean 值（目标/参考均值）",
+    "填写规格 Mean 值",
     value=float(f"{default_mean:.4f}"),
     format="%.4f",
 )
@@ -312,7 +312,7 @@ with st.expander(f"查看已剔除的 {len(removed_df)} 行异常数据"):
         st.dataframe(removed_df, use_container_width=True)
 
 # ==============================================================================
-# 一、 多组合正态分布图（多列对比 + 各列统计与各列 CP/CPK/PPK）
+# 一、 多组合正态分布图（多列对比 + 右侧统计 / CP-CPK-PPK / 规格上下限与规格Mean）
 # ==============================================================================
 st.markdown("---")
 st.subheader("一、 多列组合正态分布图")
@@ -393,7 +393,7 @@ fig_multi.add_vline(
     line_dash="dashdot",
     line_color="#553C9A",
     line_width=1.8,
-    annotation_text=f"Mean={target_mean:.4f}",
+    annotation_text=f"规格Mean={target_mean:.4f}",
     annotation_position="top",
 )
 if lsl_val is not None:
@@ -420,13 +420,25 @@ fig_multi.update_layout(
     xaxis_title="数据",
     yaxis_title="频数",
     barmode="overlay",
-    height=540,
+    height=560,
     template="plotly_white",
     legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5),
 )
 fig_multi = apply_axes_limits(fig_multi, multi_x_min, multi_x_max, multi_y_min, multi_y_max)
 
-chart_col, right_panel_col = st.columns([3.1, 1.2])
+tol_str = (
+    f"{usl_val - lsl_val:.4f}"
+    if (usl_val is not None and lsl_val is not None)
+    else "-"
+)
+spec_rows = [
+    {"项目": "规格上限 (USL)", "数值": fmt_num(usl_val, 4) if usl_val is not None else "-"},
+    {"项目": "规格下限 (LSL)", "数值": fmt_num(lsl_val, 4) if lsl_val is not None else "-"},
+    {"项目": "规格 Mean 值", "数值": fmt_num(target_mean, 4)},
+    {"项目": "规格公差", "数值": tol_str},
+]
+
+chart_col, right_panel_col = st.columns([3.0, 1.3])
 with chart_col:
     st.plotly_chart(fig_multi, use_container_width=True)
 
@@ -438,6 +450,9 @@ with right_panel_col:
     st.markdown("**各列过程能力 (CP / CPK / PPK)**")
     if cap_rows:
         st.dataframe(pd.DataFrame(cap_rows), hide_index=True, use_container_width=True)
+
+    st.markdown("**规格上下限与规格 Mean 值**")
+    st.dataframe(pd.DataFrame(spec_rows), hide_index=True, use_container_width=True)
 
 # ==============================================================================
 # 二、 整体分布图（体现 CP, CPK, PPK, Mean, Sigma, 上、下限）
@@ -476,123 +491,4 @@ within_caps = [x for x in [cpl_within, cpu_within] if not np.isnan(x)]
 if within_caps:
     cpk_val = min(within_caps)
 
-ppl_overall = (overall_mean - lsl_val) / (3.0 * sigma_overall) if (lsl_val is not None and sigma_overall and sigma_overall > 0) else np.nan
-ppu_overall = (usl_val - overall_mean) / (3.0 * sigma_overall) if (usl_val is not None and sigma_overall and sigma_overall > 0) else np.nan
-overall_caps = [x for x in [ppl_overall, ppu_overall] if not np.isnan(x)]
-if overall_caps:
-    ppk_val = min(overall_caps)
-
-m_row1 = st.columns(4)
-m_row1[0].metric("CP（潜在能力）", fmt_num(cp_val, 3))
-m_row1[1].metric("CPK（组内过程能力）", fmt_num(cpk_val, 3))
-m_row1[2].metric("PPK（整体过程能力）", fmt_num(ppk_val, 3))
-m_row1[3].metric("样本均值 (Mean)", fmt_num(overall_mean, 4))
-
-m_row2 = st.columns(4)
-m_row2[0].metric("Sigma (整体 σ / 组内 σ)", f"{fmt_num(sigma_overall, 5)} / {fmt_num(sigma_within, 5)}")
-m_row2[1].metric("设定目标 Mean", fmt_num(target_mean, 4))
-m_row2[2].metric("规格上限 (USL)", fmt_num(usl_val, 4) if usl_val is not None else "未启用")
-m_row2[3].metric("规格下限 (LSL)", fmt_num(lsl_val, 4) if lsl_val is not None else "未启用")
-
-fig_overall = go.Figure()
-o_edges = build_histogram_edges(all_clean_vals, overall_bin_width, overall_x_min, overall_x_max)
-o_counts, _ = np.histogram(all_clean_vals, bins=o_edges)
-o_bw = float(o_edges[1] - o_edges[0]) if len(o_edges) > 1 else overall_bin_width
-o_centers = 0.5 * (o_edges[:-1] + o_edges[1:])
-
-fig_overall.add_trace(
-    go.Bar(
-        x=o_centers,
-        y=o_counts,
-        width=o_bw * (1.0 - bar_gap),
-        name="整体直方图",
-        marker_color="rgba(66, 153, 225, 0.45)",
-        marker_line_color="#2B6CB0",
-        marker_line_width=1.0,
-    )
-)
-
-if sigma_overall and sigma_overall > 0:
-    ox_min = float(o_edges[0]) if overall_x_min is None else float(overall_x_min)
-    ox_max = float(o_edges[-1]) if overall_x_max is None else float(overall_x_max)
-    ox_grid = np.linspace(ox_min, ox_max, 400)
-    oy_curve = norm.pdf(ox_grid, loc=overall_mean, scale=sigma_overall) * len(all_clean_vals) * o_bw
-    fig_overall.add_trace(
-        go.Scatter(
-            x=ox_grid,
-            y=oy_curve,
-            mode="lines",
-            name=f"整体正态曲线 (σ={sigma_overall:.5f})",
-            line=dict(color="#1A365D", width=2.5),
-        )
-    )
-
-fig_overall.add_vline(
-    x=target_mean,
-    line_dash="dashdot",
-    line_color="#553C9A",
-    line_width=1.8,
-    annotation_text=f"设定Mean={target_mean:.4f}",
-    annotation_position="top",
-)
-if lsl_val is not None:
-    fig_overall.add_vline(
-        x=lsl_val,
-        line_dash="dash",
-        line_color="#D53F8C",
-        line_width=1.8,
-        annotation_text=f"下限={lsl_val:.4f}",
-        annotation_position="top left",
-    )
-if usl_val is not None:
-    fig_overall.add_vline(
-        x=usl_val,
-        line_dash="dash",
-        line_color="#E53E3E",
-        line_width=1.8,
-        annotation_text=f"上限={usl_val:.4f}",
-        annotation_position="top right",
-    )
-
-summary_annotation = (
-    f"CP: {fmt_num(cp_val, 3)} | CPK: {fmt_num(cpk_val, 3)} | PPK: {fmt_num(ppk_val, 3)}<br>"
-    f"Mean(样本): {fmt_num(overall_mean, 4)} | 设定Mean: {fmt_num(target_mean, 4)} | σ: {fmt_num(sigma_overall, 5)}<br>"
-    f"下限: {fmt_num(lsl_val, 4) if lsl_val is not None else '-'} | 上限: {fmt_num(usl_val, 4) if usl_val is not None else '-'}"
-)
-
-fig_overall.add_annotation(
-    xref="paper",
-    yref="paper",
-    x=0.99,
-    y=0.97,
-    xanchor="right",
-    yanchor="top",
-    align="left",
-    text=summary_annotation,
-    showarrow=False,
-    bgcolor="rgba(255, 255, 255, 0.9)",
-    bordercolor="#CBD5E0",
-    borderwidth=1,
-    font=dict(size=12),
-)
-
-fig_overall.update_layout(
-    title=dict(text="整体分布图（含 CP / CPK / PPK / Mean / Sigma / 上下限）", x=0.5, font=dict(size=18)),
-    xaxis_title="数据",
-    yaxis_title="频数",
-    height=500,
-    template="plotly_white",
-)
-fig_overall = apply_axes_limits(
-    fig_overall, overall_x_min, overall_x_max, overall_y_min, overall_y_max
-)
-st.plotly_chart(fig_overall, use_container_width=True)
-
-st.markdown("---")
-csv_export = clean_df.to_csv(index=False).encode("utf-8-sig")
-st.download_button(
-    label="下载剔除 6σ 异常行后的数据 (CSV)",
-    data=csv_export,
-    file_name="cleaned_normal_dist_data.csv",
-    mime="text/csv",
-)
+ppl_overall = (overall_mean - lsl_val) / (3.0 * sigma_overall) if
